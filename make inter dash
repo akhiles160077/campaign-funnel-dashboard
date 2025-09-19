@@ -1,0 +1,144 @@
+import streamlit as st
+import pandas as pd
+from typing import Dict, List, Optional, Tuple, Set
+
+st.set_page_config(
+    page_title="Campaign Funnel Uploader",
+    page_icon="📧",
+    layout="wide",
+)
+
+# ---------- Styles ----------
+st.markdown(
+    """
+    <style>
+    .section-box { border: 1px solid #e6e6e6; border-radius: 12px; padding: 16px; background: #ffffff; }
+    .campaign-box { border: 2px dashed #aac4ff; border-radius: 12px; padding: 16px; background: #f7faff; margin-bottom: 16px; }
+    .metric-card { background: #f6f9ff; padding: 12px; border-radius: 10px; border: 1px solid #e0e7ff; }
+    .warning-box { background: #fff8e1; border-left: 4px solid #ffb300; padding: 12px; border-radius: 8px; }
+    .success-box { background: #e8f5e9; border-left: 4px solid #43a047; padding: 12px; border-radius: 8px; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ---------- Helpers ----------
+def read_user_ids(file) -> Set[str]:
+    if file is None:
+        return set()
+    try:
+        df = pd.read_csv(file)
+        # try common column names, else use first column
+        cols = [c for c in df.columns]
+        user_col_candidates = [
+            c for c in cols if str(c).strip().lower() in ["user_id", "userid", "id", "uid"]
+        ]
+        user_col = user_col_candidates[0] if user_col_candidates else cols[0]
+        ids = (
+            df[user_col]
+            .astype(str)
+            .str.strip()
+            .replace({"nan": ""})
+        )
+        ids = [x for x in ids.tolist() if x != ""]
+        return set(ids)
+    except Exception:
+        return set()
+
+def compute_funnel(sent_ids: Set[str], open_ids: Set[str], click_ids: Set[str]):
+    total_sent = len(sent_ids)
+    total_open = len(open_ids & sent_ids) if sent_ids else len(open_ids)
+    total_click = len(click_ids & sent_ids) if sent_ids else len(click_ids)
+
+    # Rates based on sent as denominator if available
+    def pct(n, d):
+        return 0.0 if d == 0 else round(100.0 * n / d, 2)
+
+    open_rate = pct(total_open, total_sent if total_sent > 0 else total_open)
+    click_rate = pct(total_click, total_sent if total_sent > 0 else total_click)
+    ctor = pct(total_click, total_open) if total_open > 0 else 0.0
+
+    return {
+        "sent": total_sent,
+        "open": total_open,
+        "click": total_click,
+        "open_rate": open_rate,
+        "click_rate": click_rate,
+        "ctor": ctor,
+    }
+
+# ---------- State ----------
+if "campaign_count" not in st.session_state:
+    st.session_state.campaign_count = 4
+
+st.title("📧 Campaign Funnel Uploader")
+st.caption("Upload per-campaign CSVs of user IDs for Sent, Open, and Click. Name each campaign and see conversion rates.")
+
+with st.sidebar:
+    st.header("Settings")
+    st.session_state.campaign_count = st.slider("Number of campaigns", 1, 8, st.session_state.campaign_count)
+    st.write("CSV must contain a column of user IDs. Common names: user_id, userid, id, uid.")
+
+# ---------- Campaign Blocks ----------
+campaign_results: List[Tuple[str, Dict[str, int]]] = []
+
+cols = st.columns(2)
+for idx in range(st.session_state.campaign_count):
+    col = cols[idx % 2]
+    with col:
+        with st.expander(f"Campaign {idx + 1}", expanded=True):
+            st.markdown('<div class="campaign-box">', unsafe_allow_html=True)
+            name = st.text_input("Campaign Name", key=f"name_{idx}", placeholder=f"Campaign {idx + 1}")
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                sent_file = st.file_uploader("Sent CSV", type="csv", key=f"sent_{idx}")
+            with c2:
+                open_file = st.file_uploader("Open CSV", type="csv", key=f"open_{idx}")
+            with c3:
+                click_file = st.file_uploader("Click CSV", type="csv", key=f"click_{idx}")
+
+            sent_ids = read_user_ids(sent_file)
+            open_ids = read_user_ids(open_file)
+            click_ids = read_user_ids(click_file)
+
+            # Warnings
+            if (open_ids - sent_ids):
+                st.markdown('<div class="warning-box">Some opens not in sent. They will be excluded from rates based on sent.</div>', unsafe_allow_html=True)
+            if (click_ids - sent_ids):
+                st.markdown('<div class="warning-box">Some clicks not in sent. They will be excluded from rates based on sent.</div>', unsafe_allow_html=True)
+
+            m = compute_funnel(sent_ids, open_ids, click_ids)
+            mcols = st.columns(6)
+            mcols[0].markdown(f"<div class='metric-card'><b>Sent</b><br>{m['sent']:,}</div>", unsafe_allow_html=True)
+            mcols[1].markdown(f"<div class='metric-card'><b>Open</b><br>{m['open']:,}</div>", unsafe_allow_html=True)
+            mcols[2].markdown(f"<div class='metric-card'><b>Click</b><br>{m['click']:,}</div>", unsafe_allow_html=True)
+            mcols[3].markdown(f"<div class='metric-card'><b>Open Rate</b><br>{m['open_rate']}%</div>", unsafe_allow_html=True)
+            mcols[4].markdown(f"<div class='metric-card'><b>Click Rate</b><br>{m['click_rate']}%</div>", unsafe_allow_html=True)
+            mcols[5].markdown(f"<div class='metric-card'><b>CTOR</b><br>{m['ctor']}%</div>", unsafe_allow_html=True)
+
+            st.markdown('</div>', unsafe_allow_html=True)
+
+            campaign_results.append((name or f"Campaign {idx + 1}", m))
+
+# ---------- Overview ----------
+st.markdown("---")
+st.subheader("Campaign Overview")
+
+if campaign_results:
+    df_rows = []
+    for name, m in campaign_results:
+        df_rows.append({
+            "Campaign": name,
+            "Sent": m["sent"],
+            "Open": m["open"],
+            "Click": m["click"],
+            "Open Rate %": m["open_rate"],
+            "Click Rate %": m["click_rate"],
+            "CTOR %": m["ctor"],
+        })
+    overview_df = pd.DataFrame(df_rows)
+    st.dataframe(overview_df, use_container_width=True)
+
+    # Best/worst quick picks
+    if not overview_df.empty:
+        st.markdown("<div class='success-box'><b>Tips:</b> Sort columns to compare campaigns. Higher CTOR means more clicks per open.</div>", unsafe_allow_html=True)
